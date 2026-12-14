@@ -8,12 +8,25 @@ if (!organization || !Array.isArray(pages) || !pages.every(Array.isArray)) {
 }
 
 const repositories = pages.flat()
-  .filter(repo => repo.visibility === 'public' && !repo.archived && !repo.disabled)
-  .map(repo => ({
-    repository: repo.full_name,
-    default_branch: repo.default_branch,
-    scan_status: 'not_scanned',
-  }))
+  .filter(repo => (repo.visibility ?? (repo.private ? 'private' : 'public')) === 'public')
+  .map(repo => {
+    const [owner, name] = repo.full_name.split('/');
+    const status = repo.archived ? 'archived' : repo.disabled ? 'disabled' : 'present';
+    return {
+      repository: repo.full_name,
+      owner: repo.owner?.login ?? owner,
+      name: repo.name ?? name,
+      default_branch: repo.default_branch,
+      visibility: 'public',
+      status,
+      scan_eligible: status === 'present',
+    };
+  })
   .sort((left, right) => left.repository.localeCompare(right.repository, 'en'));
 
-console.log(JSON.stringify({ organization, mode: 'discovery-only', repositories }, null, 2));
+console.log(JSON.stringify({
+  organization,
+  mode: 'public_repository_registry',
+  generated_at: new Date().toISOString(),
+  repositories,
+}, null, 2));

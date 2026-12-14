@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dirname, resolve } from 'node:path';
@@ -107,7 +107,11 @@ async function waitForExecution(token, scanId, options) {
     const executions = getItems(response).sort((left, right) =>
       new Date(right.CreatedAt) - new Date(left.CreatedAt));
     const execution = executions[0];
-    if (!execution) throw new Error(`No executions were found for scan ${scanId}.`);
+    if (!execution) {
+      console.log('Waiting for AppScan to create the scan execution.');
+      await sleep(options.pollSeconds * 1000);
+      continue;
+    }
 
     if (execution.Status === 'Ready') return execution;
     if (execution.Status === 'Failed') {
@@ -191,6 +195,12 @@ async function main() {
 
   const execution = await waitForExecution(login.Token, options.scanId, options);
   console.log(`Scan completed with result ${execution.Result}; issues found: ${execution.NIssuesFound}.`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `## AppScan report\n\n- Scan: \`${options.scanId}\`\n- Result: **${execution.Result}**\n- Issues: **${execution.NIssuesFound}** (critical ${execution.NCriticalIssues}, high ${execution.NHighIssues}, medium ${execution.NMediumIssues}, low ${execution.NLowIssues}, informational ${execution.NInfoIssues})\n\n`,
+    );
+  }
 
   let reportId = options.reportId;
   if (!reportId) {

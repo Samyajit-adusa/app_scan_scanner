@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,7 +33,7 @@ function readEnvFile() {
 }
 
 function parseArgs(args) {
-  const options = { branch: 'main', app: 'QARepository Scan' };
+  const options = { branch: 'main' };
 
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
@@ -80,20 +80,89 @@ async function request(path, { token, method = 'GET', body } = {}) {
   return responseBody ? JSON.parse(responseBody) : {};
 }
 
-async function findApplication(token, appName) {
+async function findApplication(token, appName, assetGroupId) {
   const matches = [];
 
   for (let skip = 0; skip < 10000; skip += 100) {
     const page = await request(`/Apps?$top=100&$skip=${skip}`, { token });
     const items = Array.isArray(page.Items) ? page.Items : [];
-    matches.push(...items.filter(app => app.Name === appName));
+    matches.push(...items.filter(app => app.Name === appName &&
+      (!assetGroupId || app.AssetGroupId === assetGroupId)));
     if (items.length < 100) break;
   }
 
+  if (matches.length > 1) {
+    throw new Error(`Found multiple AppScan applications named "${appName}".`);
+  }
+  return matches[0] ?? null;
+}
+
+async function findAssetGroup(token, configuredName) {
+  const groups = [];
+  for (let skip = 0; skip < 10000; skip += 100) {
+    const page = await request(`/AssetGroups?$top=100&$skip=${skip}`, { token });
+    const items = Array.isArray(page.Items) ? page.Items : [];
+    groups.push(...items);
+    if (items.length < 100) break;
+  }
+
+  const matches = configuredName
+    ? groups.filter(group => group.Name === configuredName)
+    : groups.filter(group => group.IsDefault);
   if (matches.length !== 1) {
-    throw new Error(`Expected one AppScan application named "${appName}"; found ${matches.length}.`);
+    const target = configuredName ? `named "${configuredName}"` : 'marked as default';
+    throw new Error(`Expected one AppScan asset group ${target}; found ${matches.length}. Set APPSCAN_ASSET_GROUP_NAME if needed.`);
   }
   return matches[0];
+}
+
+function getApplicationName(config, options) {
+  if (options.app) return options.app;
+  let overrides = {};
+  if (config.APPSCAN_APP_NAME_OVERRIDES) {
+    try {
+      overrides = JSON.parse(config.APPSCAN_APP_NAME_OVERRIDES);
+    } catch {
+      throw new Error('APPSCAN_APP_NAME_OVERRIDES must be a JSON object.');
+    }
+    if (!overrides || Array.isArray(overrides) || typeof overrides !== 'object') {
+      throw new Error('APPSCAN_APP_NAME_OVERRIDES must be a JSON object.');
+    }
+  }
+  const repository = `${options.owner}/${options.repo}`;
+  return overrides[repository] || repository;
+}
+
+async function getOrCreateApplication(token, config, options, createIfMissing) {
+  const appName = getApplicationName(config, options);
+  if (options.app) {
+    const existing = await findApplication(token, appName);
+    if (!existing) throw new Error(`AppScan application "${appName}" was not found.`);
+    return existing;
+  }
+
+  const assetGroup = await findAssetGroup(token, config.APPSCAN_ASSET_GROUP_NAME);
+  const existing = (await findApplication(token, appName, assetGroup.Id));
+  if (existing) return existing;
+  if (!createIfMissing) return null;
+
+  const created = await request('/Apps', {
+    token,
+    method: 'POST',
+    body: {
+      Name: appName,
+      AssetGroupId: assetGroup.Id,
+      Url: `https://github.com/${options.owner}/${options.repo}`,
+      Description: 'Managed by the weekly AppScan SAST workflow.',
+    },
+  });
+  if (!created.Id) throw new Error(`AppScan did not create an application for ${options.owner}/${options.repo}.`);
+  console.log(`Created AppScan application: ${created.Name}`);
+  return created;
+}
+
+function writeOutput(name, value) {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
 }
 
 async function main() {
@@ -107,9 +176,10 @@ async function main() {
   }
 
   const config = { ...readEnvFile(), ...process.env };
-  config.GITHUB_ACCESS_TOKEN ??= config.GITHUB_TOKEN;
+  config.GITHUB_ACCESS_TOKEN ??= config.APPSCAN_GITHUB_TOKEN ?? config.GITHUB_TOKEN;
   if (options['dry-run']) {
-    console.log(`Dry run: would start SAST for ${options.owner}/${options.repo}@${options.branch} in "${options.app}".`);
+    const applicationName = options.app ?? getApplicationName(config, options);
+    console.log(`Dry run: would start SAST for ${options.owner}/${options.repo}@${options.branch} in "${applicationName}".`);
     return;
   }
   if (!config.APPSCAN_API_KEY_ID || !config.APPSCAN_API_KEY_SECRET) {
@@ -140,10 +210,12 @@ async function main() {
   });
   if (!signature.Signature) throw new Error('AppScan did not return a repository signature.');
 
-  const application = await findApplication(token, options.app);
+  const application = await getOrCreateApplication(token, config, options, !options.check);
   if (options.check) {
     console.log(`Check passed: ${options.owner}/${options.repo}@${options.branch} is accessible.`);
-    console.log(`AppScan application found: ${application.Name}. No scan was created.`);
+    console.log(application
+      ? `AppScan application found: ${application.Name}. No scan was created.`
+      : `No per-repository application exists yet; it will be created in the selected asset group. No scan was created.`);
     return;
   }
 
@@ -171,6 +243,7 @@ async function main() {
   console.log(`SAST scan submitted for ${options.owner}/${options.repo}@${options.branch}.`);
   console.log(`Application: ${application.Name}`);
   console.log(`Scan ID: ${scan.Id}`);
+  writeOutput('scan_id', scan.Id);
   if (scan.LatestExecution?.Status) console.log(`Status: ${scan.LatestExecution.Status}`);
 }
 

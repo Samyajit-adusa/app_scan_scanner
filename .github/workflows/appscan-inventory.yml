@@ -1,4 +1,4 @@
-name: AppScan repository inventory
+name: Weekly AppScan SAST scans
 
 on:
   schedule:
@@ -12,34 +12,91 @@ permissions:
 jobs:
   discover:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.inventory.outputs.matrix }}
+      repository_count: ${{ steps.inventory.outputs.repository_count }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Discover active public repositories
+      - name: Discover public repositories
+        id: inventory
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_ORG: ${{ vars.APPSCAN_GITHUB_ORG }}
+          TARGET_OWNER: ${{ vars.APPSCAN_GITHUB_OWNER }}
         run: |
-          if [[ ! "$TARGET_ORG" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
-            echo 'Set APPSCAN_GITHUB_ORG to the GitHub organization login.' >&2
+          if [[ ! "$TARGET_OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            echo 'Set APPSCAN_GITHUB_OWNER to the GitHub user or organization login.' >&2
             exit 1
           fi
 
-          gh api --paginate --slurp "/orgs/$TARGET_ORG/repos?type=public&per_page=100" |
-            node scripts/public-inventory.mjs "$TARGET_ORG" > appscan-inventory.json
+          gh api --paginate --slurp "/users/$TARGET_OWNER/repos?type=owner&per_page=100" |
+            node scripts/public-inventory.mjs "$TARGET_OWNER" > appscan-repositories.json
 
-          repo_count=$(jq '.repositories | length' appscan-inventory.json)
-          printf '### AppScan discovery only\n\nActive public repos in `%s`: **%s**. No AppScan scans ran.\n' \
-            "$TARGET_ORG" "$repo_count" >> "$GITHUB_STEP_SUMMARY"
+          present_count=$(jq '[.repositories[] | select(.status == "present")] | length' appscan-repositories.json)
+          archived_count=$(jq '[.repositories[] | select(.status == "archived")] | length' appscan-repositories.json)
+          disabled_count=$(jq '[.repositories[] | select(.status == "disabled")] | length' appscan-repositories.json)
+          matrix=$(jq -c '{include: [.repositories[] | select(.scan_eligible) | {owner, repo: .name, branch: .default_branch}]}' appscan-repositories.json)
+          printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
+          printf 'repository_count=%s\n' "$present_count" >> "$GITHUB_OUTPUT"
+          printf '### Public repository registry\n\nOwner: `%s`\n\n- Present and queued for scan: **%s**\n- Archived: **%s**\n- Disabled: **%s**\n' \
+            "$TARGET_OWNER" "$present_count" "$archived_count" "$disabled_count" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload repository inventory
+      - name: Upload public repository registry snapshot
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: appscan-public-inventory
-          path: appscan-inventory.json
+          name: appscan-public-repository-registry
+          path: appscan-repositories.json
+          if-no-files-found: error
+          retention-days: 90
+
+  scan:
+    needs: discover
+    if: needs.discover.outputs.repository_count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 20
+
+      - name: Submit SAST scan
+        id: appscan
+        shell: bash
+        env:
+          APPSCAN_API_KEY_ID: ${{ secrets.APPSCAN_API_KEY_ID }}
+          APPSCAN_API_KEY_SECRET: ${{ secrets.APPSCAN_API_KEY_SECRET }}
+          APPSCAN_ASSET_GROUP_NAME: ${{ vars.APPSCAN_ASSET_GROUP_NAME }}
+          APPSCAN_APP_NAME_OVERRIDES: ${{ vars.APPSCAN_APP_NAME_OVERRIDES }}
+          GITHUB_ACCESS_TOKEN: ${{ secrets.APPSCAN_GITHUB_TOKEN || github.token }}
+          REPOSITORY_OWNER: ${{ matrix.owner }}
+          REPOSITORY_NAME: ${{ matrix.repo }}
+          REPOSITORY_BRANCH: ${{ matrix.branch }}
+        run: node scripts/run-appscan-sast.mjs --owner "$REPOSITORY_OWNER" --repo "$REPOSITORY_NAME" --branch "$REPOSITORY_BRANCH"
+
+      - name: Wait for scan and download PDF report
+        shell: bash
+        env:
+          APPSCAN_API_KEY_ID: ${{ secrets.APPSCAN_API_KEY_ID }}
+          APPSCAN_API_KEY_SECRET: ${{ secrets.APPSCAN_API_KEY_SECRET }}
+          SCAN_ID: ${{ steps.appscan.outputs.scan_id }}
+        run: node scripts/download-appscan-report.mjs --scan-id "$SCAN_ID" --format pdf --timeout-seconds 3000
+
+      - name: Upload per-repository report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appscan-${{ matrix.owner }}-${{ matrix.repo }}
+          path: reports/appscan-${{ steps.appscan.outputs.scan_id }}.pdf
           if-no-files-found: error
           retention-days: 14
