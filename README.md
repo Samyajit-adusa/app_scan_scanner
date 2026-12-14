@@ -8,7 +8,7 @@ Before enabling it:
 
 1. Revoke and replace the AppScan API secret and GitHub token that were exposed in chat. Do not reuse the exposed credentials.
 2. Add repository Actions secrets `APPSCAN_API_KEY_ID` and `APPSCAN_API_KEY_SECRET`, using the rotated AppScan credentials.
-3. Add the Actions variable `APPSCAN_GITHUB_OWNER` with `Samyajit-adusa`. Optionally set `APPSCAN_ASSET_GROUP_NAME`; otherwise, the AppScan default asset group is used.
+3. The workflow defaults to the owner of its GitHub repository (`Samyajit-adusa`). Set the Actions variable `APPSCAN_GITHUB_OWNER` only if you want to scan a different owner. Optionally set `APPSCAN_ASSET_GROUP_NAME`; otherwise, the AppScan default asset group is used.
 4. Confirm public source code is approved for upload to AppScan on Cloud and restrict repository access because scan reports contain sensitive findings.
 5. Push the workflow files to the default branch. Use **Actions > Weekly AppScan SAST scans > Run workflow** for the first run; scheduled runs are every Monday at 9:00 AM IST.
 
