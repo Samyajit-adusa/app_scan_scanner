@@ -1,0 +1,45 @@
+name: AppScan repository inventory
+
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+      timezone: Asia/Kolkata
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Discover active public repositories
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ORG: ${{ vars.APPSCAN_GITHUB_ORG }}
+        run: |
+          if [[ ! "$TARGET_ORG" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+            echo 'Set APPSCAN_GITHUB_ORG to the GitHub organization login.' >&2
+            exit 1
+          fi
+
+          gh api --paginate --slurp "/orgs/$TARGET_ORG/repos?type=public&per_page=100" |
+            node scripts/public-inventory.mjs "$TARGET_ORG" > appscan-inventory.json
+
+          repo_count=$(jq '.repositories | length' appscan-inventory.json)
+          printf '### AppScan discovery only\n\nActive public repos in `%s`: **%s**. No AppScan scans ran.\n' \
+            "$TARGET_ORG" "$repo_count" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload repository inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appscan-public-inventory
+          path: appscan-inventory.json
+          if-no-files-found: error
+          retention-days: 14

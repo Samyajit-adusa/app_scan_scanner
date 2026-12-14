@@ -1,0 +1,51 @@
+name: Download AppScan report
+
+on:
+  workflow_dispatch:
+    inputs:
+      scan_id:
+        description: AppScan scan ID to wait for and report on
+        required: true
+        type: string
+      format:
+        description: Report format
+        required: true
+        type: choice
+        default: pdf
+        options:
+          - pdf
+          - html
+          - csv
+          - sarif
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 20
+
+      - name: Wait for scan and download report
+        shell: bash
+        env:
+          APPSCAN_API_KEY_ID: ${{ secrets.APPSCAN_API_KEY_ID }}
+          APPSCAN_API_KEY_SECRET: ${{ secrets.APPSCAN_API_KEY_SECRET }}
+          SCAN_ID: ${{ inputs.scan_id }}
+          REPORT_FORMAT: ${{ inputs.format }}
+        run: node scripts/download-appscan-report.mjs --scan-id "$SCAN_ID" --format "$REPORT_FORMAT"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: appscan-report-${{ inputs.scan_id }}
+          path: reports/appscan-${{ inputs.scan_id }}.*
+          if-no-files-found: error
+          retention-days: 14
