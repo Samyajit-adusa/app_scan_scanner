@@ -74,6 +74,9 @@ async function request(path, { token, method = 'GET', body } = {}) {
   const responseBody = await response.text();
 
   if (!response.ok) {
+    if (path === '/Scans/RepoSignature/GitHub') {
+      throw new Error(`AppScan rejected the GitHub repository access token (HTTP ${response.status}). Set APPSCAN_GITHUB_TOKEN to a rotated token with read access to ${body?.Owner}/${body?.RepoName}.`);
+    }
     throw new Error(`AppScan ${method} ${path} failed (HTTP ${response.status}).`);
   }
 
@@ -176,7 +179,7 @@ async function main() {
   }
 
   const config = { ...readEnvFile(), ...process.env };
-  config.GITHUB_ACCESS_TOKEN ??= config.APPSCAN_GITHUB_TOKEN ?? config.GITHUB_TOKEN;
+  config.GITHUB_ACCESS_TOKEN ||= config.APPSCAN_GITHUB_TOKEN || config.GITHUB_TOKEN;
   if (options['dry-run']) {
     const applicationName = options.app ?? getApplicationName(config, options);
     console.log(`Dry run: would start SAST for ${options.owner}/${options.repo}@${options.branch} in "${applicationName}".`);

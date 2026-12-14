@@ -26,15 +26,30 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET_OWNER: ${{ vars.APPSCAN_GITHUB_OWNER || github.repository_owner }}
+          TARGET_OWNERS: ${{ vars.APPSCAN_GITHUB_OWNERS || github.repository_owner }}
         run: |
-          if [[ ! "$TARGET_OWNER" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
-            echo 'Set APPSCAN_GITHUB_OWNER to the GitHub user or organization login.' >&2
-            exit 1
-          fi
+          IFS=',' read -ra owners <<< "$TARGET_OWNERS"
+          all_pages='[]'
 
-          gh api --paginate --slurp "/users/$TARGET_OWNER/repos?type=owner&per_page=100" |
-            node scripts/public-inventory.mjs "$TARGET_OWNER" > appscan-repositories.json
+          for owner in "${owners[@]}"; do
+            owner="$(printf '%s' "$owner" | xargs)"
+            if [[ ! "$owner" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}$ ]]; then
+              echo 'APPSCAN_GITHUB_OWNERS must be comma-separated GitHub user or organization logins.' >&2
+              exit 1
+            fi
+
+            owner_type=$(gh api "/users/$owner" --jq '.type')
+            if [[ "$owner_type" == 'Organization' ]]; then
+              endpoint="/orgs/$owner/repos?type=public&per_page=100"
+            else
+              endpoint="/users/$owner/repos?type=owner&per_page=100"
+            fi
+            owner_pages=$(gh api --paginate --slurp "$endpoint")
+            all_pages=$(jq -cn --argjson current "$all_pages" --argjson next "$owner_pages" '$current + $next')
+          done
+
+          printf '%s' "$all_pages" |
+            node scripts/public-inventory.mjs "$TARGET_OWNERS" > appscan-repositories.json
 
           present_count=$(jq '[.repositories[] | select(.status == "present")] | length' appscan-repositories.json)
           archived_count=$(jq '[.repositories[] | select(.status == "archived")] | length' appscan-repositories.json)
@@ -43,7 +58,7 @@ jobs:
           printf 'matrix=%s\n' "$matrix" >> "$GITHUB_OUTPUT"
           printf 'repository_count=%s\n' "$present_count" >> "$GITHUB_OUTPUT"
           printf '### Public repository registry\n\nOwner: `%s`\n\n- Present and queued for scan: **%s**\n- Archived: **%s**\n- Disabled: **%s**\n' \
-            "$TARGET_OWNER" "$present_count" "$archived_count" "$disabled_count" >> "$GITHUB_STEP_SUMMARY"
+            "$TARGET_OWNERS" "$present_count" "$archived_count" "$disabled_count" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload public repository registry snapshot
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -79,7 +94,7 @@ jobs:
           APPSCAN_API_KEY_SECRET: ${{ secrets.APPSCAN_API_KEY_SECRET }}
           APPSCAN_ASSET_GROUP_NAME: ${{ vars.APPSCAN_ASSET_GROUP_NAME }}
           APPSCAN_APP_NAME_OVERRIDES: ${{ vars.APPSCAN_APP_NAME_OVERRIDES }}
-          GITHUB_ACCESS_TOKEN: ${{ secrets.APPSCAN_GITHUB_TOKEN || github.token }}
+          GITHUB_ACCESS_TOKEN: ${{ secrets.APPSCAN_GITHUB_TOKEN }}
           REPOSITORY_OWNER: ${{ matrix.owner }}
           REPOSITORY_NAME: ${{ matrix.repo }}
           REPOSITORY_BRANCH: ${{ matrix.branch }}

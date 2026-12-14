@@ -7,12 +7,12 @@ The [weekly workflow](.github/workflows/appscan-inventory.yml) runs Mondays at 9
 Before enabling it:
 
 1. Revoke and replace the AppScan API secret and GitHub token that were exposed in chat. Do not reuse the exposed credentials.
-2. Add repository Actions secrets `APPSCAN_API_KEY_ID` and `APPSCAN_API_KEY_SECRET`, using the rotated AppScan credentials.
-3. The workflow defaults to the owner of its GitHub repository (`Samyajit-adusa`). Set the Actions variable `APPSCAN_GITHUB_OWNER` only if you want to scan a different owner. Optionally set `APPSCAN_ASSET_GROUP_NAME`; otherwise, the AppScan default asset group is used.
+2. Add repository Actions secrets `APPSCAN_API_KEY_ID`, `APPSCAN_API_KEY_SECRET`, and `APPSCAN_GITHUB_TOKEN`, using rotated credentials. The GitHub token must have read access to every repository that AppScan will scan; it is separate from the built-in token used for public repository discovery.
+3. Set the Actions variable `APPSCAN_GITHUB_OWNERS` to one or more comma-separated GitHub user or organization logins, for example `Samyajit-adusa,example-org`. If unset, it defaults to the owner of this GitHub repository. Optionally set `APPSCAN_ASSET_GROUP_NAME`; otherwise, the AppScan default asset group is used.
 4. Confirm public source code is approved for upload to AppScan on Cloud and restrict repository access because scan reports contain sensitive findings.
 5. Push the workflow files to the default branch. Use **Actions > Weekly AppScan SAST scans > Run workflow** for the first run; scheduled runs are every Monday at 9:00 AM IST.
 
-The registry artifact is retained for 90 days; each scan report artifact is retained for 14 days. The report script passes the workflow's built-in `GITHUB_TOKEN` to AppScan for public repository access. If AppScan rejects it, add a rotated, approved public-repository read credential as the `APPSCAN_GITHUB_TOKEN` Actions secret. Email delivery is not configured yet. A deleted repository will be absent from the latest snapshot; prior snapshots remain available during artifact retention.
+The registry artifact is retained for 90 days; each scan report artifact is retained for 14 days. Email delivery is not configured yet. A deleted repository will be absent from the latest snapshot; prior snapshots remain available during artifact retention.
 
 ## Scripted single-repository SAST pilot
 
