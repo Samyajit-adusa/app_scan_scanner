@@ -77,20 +77,24 @@ async function request(path, { token, method = 'GET', body } = {}) {
     if (path === '/Scans/RepoSignature/GitHub') {
       throw new Error(`AppScan rejected the GitHub repository access token (HTTP ${response.status}). Set APPSCAN_GITHUB_TOKEN to a rotated token with read access to ${body?.Owner}/${body?.RepoName}.`);
     }
-    throw new Error(`AppScan ${method} ${path} failed (HTTP ${response.status}).`);
+    const details = responseBody ? ` Response: ${responseBody}` : '';
+    const error = new Error(`AppScan ${method} ${path} failed (HTTP ${response.status}).${details}`);
+    error.status = response.status;
+    error.method = method;
+    error.path = path;
+    throw error;
   }
 
   return responseBody ? JSON.parse(responseBody) : {};
 }
 
-async function findApplication(token, appName, assetGroupId) {
+async function findApplication(token, appName) {
   const matches = [];
 
   for (let skip = 0; skip < 10000; skip += 100) {
     const page = await request(`/Apps?$top=100&$skip=${skip}`, { token });
     const items = Array.isArray(page.Items) ? page.Items : [];
-    matches.push(...items.filter(app => app.Name === appName &&
-      (!assetGroupId || app.AssetGroupId === assetGroupId)));
+    matches.push(...items.filter(app => app.Name === appName));
     if (items.length < 100) break;
   }
 
@@ -98,40 +102,6 @@ async function findApplication(token, appName, assetGroupId) {
     throw new Error(`Found multiple AppScan applications named "${appName}".`);
   }
   return matches[0] ?? null;
-}
-
-async function findAssetGroup(token, configuredName) {
-  const groups = [];
-  for (let skip = 0; skip < 10000; skip += 100) {
-    const page = await request(`/AssetGroups?$top=100&$skip=${skip}`, { token });
-    const items = Array.isArray(page.Items) ? page.Items : [];
-    groups.push(...items);
-    if (items.length < 100) break;
-  }
-
-  if (configuredName) {
-    const matches = groups.filter(group => group.Name === configuredName);
-    if (matches.length !== 1) {
-      throw new Error(`Expected one AppScan asset group named "${configuredName}"; found ${matches.length}.`);
-    }
-    return matches[0];
-  }
-
-  const defaultGroups = groups.filter(group => group.IsDefault);
-  if (defaultGroups.length === 1) {
-    return defaultGroups[0];
-  }
-  if (defaultGroups.length > 1) {
-    throw new Error(`Expected one AppScan asset group marked as default; found ${defaultGroups.length}. Set APPSCAN_ASSET_GROUP_NAME to pin one.`);
-  }
-  if (groups.length === 0) {
-    throw new Error('No AppScan asset groups are available. Create one in AppScan or set APPSCAN_ASSET_GROUP_NAME after creating it.');
-  }
-
-  const sorted = [...groups].sort((left, right) => left.Name.localeCompare(right.Name, 'en'));
-  const fallback = sorted.find(group => group.Name.toLowerCase() === 'default') ?? sorted[0];
-  console.warn(`No AppScan asset group is marked as default. Falling back to "${fallback.Name}". Set APPSCAN_ASSET_GROUP_NAME to pin the group.`);
-  return fallback;
 }
 
 function getApplicationName(config, options) {
@@ -148,35 +118,15 @@ function getApplicationName(config, options) {
     }
   }
   const repository = `${options.owner}/${options.repo}`;
-  return overrides[repository] || repository;
+  return overrides[repository] || config.APPSCAN_FALLBACK_APP_NAME?.trim() || repository;
 }
 
-async function getOrCreateApplication(token, config, options, createIfMissing) {
+async function getExistingApplication(token, config, options) {
   const appName = getApplicationName(config, options);
-  if (options.app) {
-    const existing = await findApplication(token, appName);
-    if (!existing) throw new Error(`AppScan application "${appName}" was not found.`);
-    return existing;
-  }
-
-  const assetGroup = await findAssetGroup(token, config.APPSCAN_ASSET_GROUP_NAME);
-  const existing = (await findApplication(token, appName, assetGroup.Id));
-  if (existing) return existing;
-  if (!createIfMissing) return null;
-
-  const created = await request('/Apps', {
-    token,
-    method: 'POST',
-    body: {
-      Name: appName,
-      AssetGroupId: assetGroup.Id,
-      Url: `https://github.com/${options.owner}/${options.repo}`,
-      Description: 'Managed by the weekly AppScan SAST workflow.',
-    },
-  });
-  if (!created.Id) throw new Error(`AppScan did not create an application for ${options.owner}/${options.repo}.`);
-  console.log(`Created AppScan application: ${created.Name}`);
-  return created;
+  const existing = await findApplication(token, appName);
+  if (!existing) throw new Error(`AppScan application "${appName}" was not found. Set APPSCAN_FALLBACK_APP_NAME to an existing application or specify --app.`);
+  if (!existing.Id) throw new Error(`AppScan application "${appName}" has no ID.`);
+  return existing;
 }
 
 function writeOutput(name, value) {
@@ -228,12 +178,10 @@ async function main() {
   });
   if (!signature.Signature) throw new Error('AppScan did not return a repository signature.');
 
-  const application = await getOrCreateApplication(token, config, options, !options.check);
+  const application = await getExistingApplication(token, config, options);
   if (options.check) {
     console.log(`Check passed: ${options.owner}/${options.repo}@${options.branch} is accessible.`);
-    console.log(application
-      ? `AppScan application found: ${application.Name}. No scan was created.`
-      : `No per-repository application exists yet; it will be created in the selected asset group. No scan was created.`);
+    console.log(`AppScan application found: ${application.Name}. No scan was created.`);
     return;
   }
 

@@ -92,8 +92,8 @@ jobs:
         env:
           APPSCAN_API_KEY_ID: ${{ secrets.APPSCAN_API_KEY_ID }}
           APPSCAN_API_KEY_SECRET: ${{ secrets.APPSCAN_API_KEY_SECRET }}
-          APPSCAN_ASSET_GROUP_NAME: ${{ vars.APPSCAN_ASSET_GROUP_NAME }}
           APPSCAN_APP_NAME_OVERRIDES: ${{ vars.APPSCAN_APP_NAME_OVERRIDES }}
+          APPSCAN_FALLBACK_APP_NAME: ${{ vars.APPSCAN_FALLBACK_APP_NAME }}
           APPSCAN_GITHUB_TOKEN: ${{ secrets.APPSCAN_GITHUB_TOKEN }}
           REPOSITORY_OWNER: ${{ matrix.owner }}
           REPOSITORY_NAME: ${{ matrix.repo }}
