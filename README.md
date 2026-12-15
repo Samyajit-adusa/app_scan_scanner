@@ -1,41 +1,66 @@
-# Weekly AppScan rollout
+# GitHub Repository Security Scanning
 
-## Weekly public-repository scan pipeline
+This project uses GitHub Actions and HCL AppScan on Cloud to discover public repositories and run SAST scans. The [weekly workflow](.github/workflows/appscan-inventory.yml) is configured to run every Monday at 9:00 AM India time (`Asia/Kolkata`) and can also be started manually.
 
-The [weekly workflow](.github/workflows/appscan-inventory.yml) runs Mondays at 9:00 AM India time (`Asia/Kolkata`). It discovers public repos for the configured GitHub owner without a GitHub App. The registry snapshot labels public repos `present`, `archived`, or `disabled`; only `present` repos are scanned. Each scan uses an existing AppScan application and produces a PDF report artifact. Findings do not fail a run; scan or report errors do.
+## Scope
 
-Before enabling it:
+- Discovers public repositories owned by the configured GitHub users and organizations, removes duplicates, and scans their default branches.
+- Records archived and disabled repositories in the inventory but does not scan them.
+- Does not discover private repositories or repositories based on a user's contributions.
+- Submits a new scan for each eligible repository using an existing AppScan application. It does not create applications or reuse existing scan configurations.
+- Produces a separate PDF report for each completed scan. Consolidated reports and custom email notifications are not configured.
 
-1. Revoke and replace the AppScan API secret and GitHub token that were exposed in chat. Do not reuse the exposed credentials.
-2. Add repository Actions secrets `APPSCAN_API_KEY_ID`, `APPSCAN_API_KEY_SECRET`, and `APPSCAN_GITHUB_TOKEN`, using rotated credentials. The GitHub token must have read access to every repository that AppScan will scan; it is separate from the built-in token used for public repository discovery.
-3. Set the Actions variable `APPSCAN_GITHUB_OWNERS` to one or more comma-separated GitHub user or organization logins, for example `Samyajit-adusa,example-org`. If unset, it defaults to the owner of this GitHub repository.
-4. Set the Actions variable `APPSCAN_FALLBACK_APP_NAME` to the exact name of an existing AppScan application accessible to the API key, for example `QARepository Scan`. Scans share that application's history. Optionally set `APPSCAN_APP_NAME_OVERRIDES` to a JSON object mapping full repository names to existing application names, for example `{"owner/repo":"Another App"}`. Overrides take precedence; if neither is set, the script looks for an existing application named `owner/repo`. The script never creates applications and fails if the selected name is missing or ambiguous.
-5. Confirm public source code is approved for upload to AppScan on Cloud and restrict repository access because scan reports contain sensitive findings.
-6. Push the workflow files to the default branch. Use **Actions > Weekly AppScan SAST scans > Run workflow** for the first run; scheduled runs are every Monday at 9:00 AM IST.
+## Prerequisites
 
-The registry artifact is retained for 90 days; each scan report artifact is retained for 14 days. Email delivery is not configured yet. A deleted repository will be absent from the latest snapshot; prior snapshots remain available during artifact retention.
+- A GitHub repository with Actions enabled and the workflow files on its default branch.
+- An AppScan on Cloud API key with access to an existing application and permission to submit scans and generate reports.
+- A GitHub access token with read access to every repository that AppScan will scan. The workflow uses a separate built-in GitHub token for public repository discovery.
+- Approval to send the selected source code to AppScan on Cloud.
 
-## Scripted single-repository SAST pilot
+## Configuration
 
-[`scripts/run-appscan-sast.mjs`](scripts/run-appscan-sast.mjs) submits a SAST scan through the AppScan REST API; it does not use the AppScan CLI. It targets an existing AppScan application and creates a one-time scan, with no recurrence.
+In the GitHub repository, open **Settings > Secrets and variables > Actions**. Add the following under **Secrets**:
 
-The AppScan repository-signature endpoint also requires a GitHub access token. Add `GITHUB_ACCESS_TOKEN=` or `GITHUB_TOKEN=` to the ignored local `.env` and set it to a token with read access to the pilot repo. Keep the token out of chat and workflow artifacts.
+| Secret | Purpose |
+| --- | --- |
+| `APPSCAN_API_KEY_ID` | AppScan API key ID |
+| `APPSCAN_API_KEY_SECRET` | AppScan API key secret |
+| `APPSCAN_GITHUB_TOKEN` | GitHub token used by AppScan to access repositories |
 
-First verify AppScan authentication, GitHub repository access, and the application match without starting a scan:
+Add the following under **Variables**, not Secrets:
 
-```powershell
-node .\scripts\run-appscan-sast.mjs --owner Samyajit-adusa --repo ica__status_checker --branch main --app "QARepository Scan" --check
-```
+| Variable | Purpose |
+| --- | --- |
+| `APPSCAN_FALLBACK_APP_NAME` | Exact name of an existing AppScan application accessible to the API key. |
+| `APPSCAN_GITHUB_OWNERS` | Optional comma-separated GitHub user or organization logins, such as `user-one,example-org`. Defaults to the owner of the workflow repository. |
+| `APPSCAN_APP_NAME_OVERRIDES` | Optional JSON object mapping full repository names to existing application names, such as `{"user-one/repo-one":"Another App"}`. |
 
-When that check passes, run the same command without `--check` to submit the scan. Use `--dry-run` to print the planned target without network access. The scan is attached to `QARepository Scan`, so its results may share that application's history.
+Repository-specific overrides take precedence over `APPSCAN_FALLBACK_APP_NAME`. If neither is configured for a repository, the workflow looks for an existing application named `owner/repo`. A missing or ambiguous application name fails the scan. Scans using the same application share its history; use overrides when separate existing applications are required.
 
-## Download a scan report in GitHub Actions
+Keep credentials out of source control and logs, and rotate them if exposed. Restrict access to workflow artifacts because reports can contain sensitive security findings.
 
-The [report workflow](.github/workflows/appscan-report.yml) takes a scan ID, waits until its latest execution is complete, creates a PDF security report by default, downloads it, and uploads it as the `appscan-report-<scan-id>` artifact. Reports are retained for 14 days. The report script also supports HTML, CSV, and SARIF.
+## Run and review scans
 
-1. Add `APPSCAN_API_KEY_ID` and `APPSCAN_API_KEY_SECRET` as GitHub Actions repository secrets under **Settings > Secrets and variables > Actions**.
-2. Push the workflow and report script to the repository's default branch.
-3. Go to **Actions > Download AppScan report > Run workflow**, enter the AppScan scan ID, and choose a format.
-4. Download the report from the completed workflow run's **Artifacts** section.
+1. In GitHub, open **Actions > Weekly AppScan SAST scans**.
+2. Select **Run workflow** to start a manual run, or wait for the weekly schedule.
+3. Open the run to review the repository inventory summary and individual scan jobs.
+4. Download the `appscan-public-repository-registry` artifact for the inventory and the `appscan-<owner>-<repo>` artifacts for individual PDF reports.
 
-For the pilot scan, use `52e2adbe-e0cb-4f52-b00f-87b8e3886595`. Findings do not fail the pipeline; scan or report-generation failures do. The generated `reports/` directory is ignored by Git.
+Inventory snapshots are retained for 90 days and scan reports for 14 days. Deleted repositories disappear from future snapshots; previous snapshots remain until their retention period expires. Findings do not fail a workflow run; scan and report-generation errors do.
+
+## Download a report for an existing scan
+
+The [report workflow](.github/workflows/appscan-report.yml) creates a report for an existing AppScan scan ID:
+
+1. Open **Actions > Download AppScan report > Run workflow**.
+2. Enter the scan ID and choose PDF, HTML, CSV, or SARIF.
+3. Once the workflow completes, download the `appscan-report-<scan-id>` artifact. Reports are retained for 14 days.
+
+The workflow waits for scan completion and fails if the scan or report fails or times out.
+
+## Troubleshooting
+
+- **Application not found:** Confirm `APPSCAN_FALLBACK_APP_NAME` is an Actions variable, not a secret, and matches an existing accessible application exactly. Check any repository-specific override as well.
+- **Multiple applications found:** Select a name that uniquely identifies an accessible application.
+- **Repository access or signature failure:** Check that `APPSCAN_GITHUB_TOKEN` is configured as a secret and can read the repository.
+- **Scan or report failure:** Open the failed job's logs for the AppScan error or timeout, and verify that the API key has the necessary permissions.
