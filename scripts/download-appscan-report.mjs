@@ -80,16 +80,37 @@ async function request(path, { token, method = 'GET', body } = {}) {
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
-  const response = await fetch(`${apiBase}${path}`, {
-    method,
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const responseBody = await response.text();
-  if (!response.ok) {
-    throw new Error(`AppScan ${method} ${path} failed (HTTP ${response.status}).`);
+  const maxAttempts = method === 'GET' ? 3 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let response;
+    let responseBody;
+    try {
+      response = await fetch(`${apiBase}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      responseBody = await response.text();
+    } catch (error) {
+      if (attempt === maxAttempts) {
+        const code = error.cause?.code;
+        const detail = typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? ` (${code})` : '';
+        throw new Error(`AppScan ${method} ${path} failed due to a network error${detail} after ${attempt} attempt(s).`);
+      }
+      console.warn(`AppScan ${method} request failed due to a network error; retrying (${attempt}/${maxAttempts - 1}).`);
+      await sleep(attempt * 1000);
+      continue;
+    }
+    if (!response.ok) {
+      if (attempt < maxAttempts && [429, 500, 502, 503, 504].includes(response.status)) {
+        console.warn(`AppScan ${method} request returned HTTP ${response.status}; retrying (${attempt}/${maxAttempts - 1}).`);
+        await sleep(attempt * 1000);
+        continue;
+      }
+      throw new Error(`AppScan ${method} ${path} failed (HTTP ${response.status}).`);
+    }
+    return responseBody ? JSON.parse(responseBody) : {};
   }
-  return responseBody ? JSON.parse(responseBody) : {};
 }
 
 function getItems(response) {
