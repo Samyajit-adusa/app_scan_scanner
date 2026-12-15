@@ -109,14 +109,29 @@ async function findAssetGroup(token, configuredName) {
     if (items.length < 100) break;
   }
 
-  const matches = configuredName
-    ? groups.filter(group => group.Name === configuredName)
-    : groups.filter(group => group.IsDefault);
-  if (matches.length !== 1) {
-    const target = configuredName ? `named "${configuredName}"` : 'marked as default';
-    throw new Error(`Expected one AppScan asset group ${target}; found ${matches.length}. Set APPSCAN_ASSET_GROUP_NAME if needed.`);
+  if (configuredName) {
+    const matches = groups.filter(group => group.Name === configuredName);
+    if (matches.length !== 1) {
+      throw new Error(`Expected one AppScan asset group named "${configuredName}"; found ${matches.length}.`);
+    }
+    return matches[0];
   }
-  return matches[0];
+
+  const defaultGroups = groups.filter(group => group.IsDefault);
+  if (defaultGroups.length === 1) {
+    return defaultGroups[0];
+  }
+  if (defaultGroups.length > 1) {
+    throw new Error(`Expected one AppScan asset group marked as default; found ${defaultGroups.length}. Set APPSCAN_ASSET_GROUP_NAME to pin one.`);
+  }
+  if (groups.length === 0) {
+    throw new Error('No AppScan asset groups are available. Create one in AppScan or set APPSCAN_ASSET_GROUP_NAME after creating it.');
+  }
+
+  const sorted = [...groups].sort((left, right) => left.Name.localeCompare(right.Name, 'en'));
+  const fallback = sorted.find(group => group.Name.toLowerCase() === 'default') ?? sorted[0];
+  console.warn(`No AppScan asset group is marked as default. Falling back to "${fallback.Name}". Set APPSCAN_ASSET_GROUP_NAME to pin the group.`);
+  return fallback;
 }
 
 function getApplicationName(config, options) {
@@ -189,7 +204,7 @@ async function main() {
     throw new Error('Set APPSCAN_API_KEY_ID and APPSCAN_API_KEY_SECRET in .env or the environment.');
   }
   if (!config.GITHUB_ACCESS_TOKEN) {
-    throw new Error('Set GITHUB_ACCESS_TOKEN to a GitHub token with read access to the repository.');
+    throw new Error('Set the GitHub Actions secret APPSCAN_GITHUB_TOKEN with read access to the repository; use GITHUB_ACCESS_TOKEN in a local .env file.');
   }
 
   const login = await request('/Account/ApiKeyLogin', {
